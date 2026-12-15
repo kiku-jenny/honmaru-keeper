@@ -2376,13 +2376,21 @@
     box-shadow:0 12px 28px -14px rgba(0,0,0,.6);opacity:0;transition:.25s;pointer-events:none;
     white-space:nowrap;max-width:calc(100vw - 24px);
   }
-  .cloud-load.on{opacity:1;transform:translate(-50%,0);}
+  .cloud-load.on{opacity:1;transform:translate(-50%,0);pointer-events:auto;}
   .cloud-load .cl-spin{
     width:13px;height:13px;border-radius:50%;border:2px solid rgba(255,255,255,.35);
     border-top-color:#fff;animation:clspin .8s linear infinite;flex:none;
   }
   @keyframes clspin{to{transform:rotate(360deg);}}
   .cloud-load .cl-sec{font-variant-numeric:tabular-nums;opacity:.8;}
+  .cloud-load button{
+    font-family:inherit;font-size:11px;padding:4px 10px;border-radius:999px;cursor:pointer;
+    border:1px solid rgba(255,255,255,.32);background:rgba(255,255,255,.14);color:var(--on-accent);
+    white-space:nowrap;
+  }
+  .cloud-load button:hover{background:rgba(255,255,255,.24);}
+  .cloud-load .cl-restore{background:var(--accent);border-color:transparent;color:#fff;font-weight:600;}
+  .cloud-load .cl-restore:hover{background:var(--accent-deep);}
 
   .menu-btn{
     display:none;position:fixed;top:14px;left:14px;z-index:100;
@@ -2476,7 +2484,7 @@
       <div class="crest">丸</div>
       <div>
         <div class="brand-title">刀剑乱舞管家</div>
-        <div class="brand-sub">HONMARU KEEPER V3.95</div>
+        <div class="brand-sub">HONMARU KEEPER V3.96</div>
       </div>
     </div>
 
@@ -2492,7 +2500,8 @@
 
     <div class="menu-aux">
       <button class="ghost-btn" id="btnNotice">📢 公告与更新</button>
-      <button class="ghost-btn" id="btnForceUpdate" title="清掉旧缓存、重新载入最新版（数据不会丢）">🔄 强制更新 <span id="curVerTag" style="opacity:.6;font-size:9px;">V3.95</span></button>
+      <button class="ghost-btn" id="btnPullCache" title="从本机上次自动保存的快照里秒恢复刀帐数据，不用等云端">⚡ 拉取本机缓存</button>
+      <button class="ghost-btn" id="btnForceUpdate" title="清掉旧缓存、重新载入最新版（数据不会丢）">🔄 强制更新 <span id="curVerTag" style="opacity:.6;font-size:9px;">V3.96</span></button>
     </div>
 
     <div class="theme-box">
@@ -3029,8 +3038,9 @@
 <div class="toast" id="toast"></div>
 <div class="cloud-load" id="cloudLoad" role="status" aria-live="polite">
   <i class="cl-spin"></i>
-  <span>正在从云端恢复你的刀帐数据…</span>
+  <span id="cloudLoadText">正在从云端恢复你的刀帐数据…</span>
   <span class="cl-sec" id="cloudLoadSec">0s</span>
+  <button class="cl-restore" id="clRestore" style="display:none;">⚡ 从本机缓存恢复</button>
 </div>
 <div class="upd-bar" id="updBar" role="status" aria-live="polite">
   <span id="updMsg">发现新版本</span>
@@ -12852,11 +12862,18 @@ function ownedSwordCount(){
   for(let i=0;i<d.tw.length;i++){ if(Number(d.tw[i] && d.tw[i].own) !== 0) n++; }
   return n;
 }
-/* 「正在从云端恢复」提示条：只在本机空账号 + 已配置同步时显示，拉完立刻收起 */
+/* 「正在从云端恢复」提示条：只在本机空账号 + 已配置同步时显示，拉完立刻收起。
+   若本机存有可用的自动快照，额外给一个「从本机缓存恢复」按钮，秒恢复、不用等慢云端。 */
 let cloudLoadTimer = null;
-function cloudLoadShow(){
+function cloudLoadShow(hasLocalCache){
   const el = document.getElementById('cloudLoad'); if(!el) return;
   const sec = document.getElementById('cloudLoadSec'); if(sec) sec.textContent = '0s';
+  const txt = document.getElementById('cloudLoadText');
+  const btn = document.getElementById('clRestore');
+  if(txt) txt.textContent = hasLocalCache
+    ? '正在恢复云端… 本机有上次缓存，可秒恢复 ↓'
+    : '正在从云端恢复你的刀帐数据…';
+  if(btn) btn.style.display = hasLocalCache ? '' : 'none';
   el.classList.add('on');
   let n = 0;
   clearInterval(cloudLoadTimer);
@@ -12865,6 +12882,7 @@ function cloudLoadShow(){
 function cloudLoadHide(){
   clearInterval(cloudLoadTimer); cloudLoadTimer = null;
   const el = document.getElementById('cloudLoad'); if(el) el.classList.remove('on');
+  const btn = document.getElementById('clRestore'); if(btn) btn.style.display = 'none';
 }
 async function cloudBoot(){
   renderSyncNote();
@@ -12873,7 +12891,13 @@ async function cloudBoot(){
   /* 本机还没刀、但开了同步 → 这次打开的数据全指望云端。国外线路慢，先明确告诉用户
      「正在恢复」，避免对着「共0振」空页面干等、误以为数据丢了。 */
   const wasEmpty = ownedSwordCount() === 0;
-  if(wasEmpty) cloudLoadShow();
+  if(wasEmpty){
+    /* 空账号先把本机快照过一遍：有可用缓存就在提示条上挂一个「秒恢复」按钮，
+       用户点一下立刻拿回上次数据，不用干等慢云端（云端仍在后台继续拉）。 */
+    let hasCache = false;
+    try{ hasCache = !!(await findBestCache()); }catch(e){}
+    cloudLoadShow(hasCache);
+  }
   const before = ownedSwordCount();
   const ok = await cloudPull({boot:true, silent:true});
   cloudLoadHide();                       /* 无论拉到没拉到，都收起提示条 */
@@ -12966,6 +12990,77 @@ function openCloudGuard(){
         closeModal();
         setSyncStatus('guard', '已暂停拉取 · 本机数据保持不变');
         toast('已保留本机数据，未拉取云端');
+      }}
+    ]
+  });
+}
+/* 从本机自动快照里挑「最新一份真的有刀」的缓存（own≠0，排除模板铺底的空账号）。
+   解压是本地操作，很快；没有可用快照返回 null。供启动提示按钮和一键拉取共用。 */
+async function findBestCache(){
+  const arr = loadSnaps();
+  for(let i=0;i<arr.length;i++){
+    const s = arr[i];
+    if(!s || !s.data) continue;
+    let obj = null;
+    try{ obj = await snapData(s); }catch(e){ continue; }
+    if(!obj || !Array.isArray(obj.tw)) continue;
+    let own = 0;
+    for(let k=0;k<obj.tw.length;k++){ if(Number(obj.tw[k] && obj.tw[k].own) !== 0) own++; }
+    if(own <= 0) continue;                 /* 模板铺底 / 空账号不算可用缓存 */
+    return {obj:obj, own:own, logs:(obj.logs||[]).length, ts:s.ts, reason:s.reason || ''};
+  }
+  return null;
+}
+/* ⚡ 拉取本机缓存：秒恢复最新快照，不用等慢云端。
+   恢复前二次确认（写明这份缓存的时间/振数、会覆盖当前多少振），确认后把当前有数据的状态留底再恢复。 */
+async function quickRestoreCache(){
+  const best = await findBestCache();
+  if(!best){
+    if(scanLocalArchives().length){ openRescue(); return; }   /* 快照没有，交给救援面板细选残留存档 */
+    openModal({
+      title:'本机暂时没有可用缓存',
+      sub:'这台设备上没找到之前自动保存过的刀帐快照。',
+      body:'<p class="cloud-tip">可能是第一次用、或之前清过浏览器数据。数据若还在另一台设备，请用那台「📥 导出」成 JSON 再「📂 导入」；或开启云同步从云端拉回。</p>',
+      actions:[
+        {text:'去云同步', cls:'btn', onClick:function(){ closeModal(); openCloudSync(); }},
+        {text:'知道了', cls:'btn primary', onClick:closeModal}
+      ]
+    });
+    return;
+  }
+  const id = S.current[S.server];
+  if(!id){ toast('请先新建账号', true); return; }
+  const curOwn = ownedSwordCount();
+  const when = best.ts ? new Date(best.ts).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '时间未知';
+  const tip = curOwn > 0
+    ? '<div class="cloud-guard">当前账号已有 <b>' + curOwn + ' 振</b>，恢复后会被这份缓存<b>覆盖</b>。覆盖前会自动留一份当前数据的快照，反悔了还能找回来。</div>'
+    : '<div class="cloud-guard">当前是空刀帐，恢复后立刻显示这份缓存的数据。</div>';
+  openModal({
+    title:'⚡ 拉取本机缓存',
+    sub:'从这台设备上次自动保存的快照里秒恢复，不用等云端。',
+    body: tip +
+      '<div class="snap-list"><div class="snap-item"><div class="snap-meta"><b>' + best.own + ' 振</b> · 自动快照' +
+      (best.reason ? ' · ' + esc(best.reason) : '') + '<span>' + when + ' · 日志 ' + best.logs + ' 条</span></div></div></div>' +
+      '<p class="cloud-tip">恢复只改本机，不会自动上传云端；确认无误后按需点「⬆ 上传本机」。</p>',
+    actions:[
+      {text:'取消', cls:'btn', onClick:closeModal},
+      {text:'恢复这份', cls:'btn primary', onClick:function(){
+        closeModal();
+        (async function(){
+          try{
+            if(curOwn > 0){ try{ await saveSnapshot('拉取缓存前'); }catch(e){} }
+            syncApplying = true;
+            try{
+              S.data[id] = normalize(best.obj);
+              save();
+              syncState.dirty = false;
+              saveSyncState();
+              cloudLoadHide();
+              renderAll();
+            }finally{ syncApplying = false; }
+            toast('⚡ 已从本机缓存恢复 ' + best.own + ' 振 · 点「⬆ 上传本机」可同步到云端');
+          }catch(e){ toast('恢复失败，数据未改动', true); }
+        })();
       }}
     ]
   });
@@ -13807,6 +13902,9 @@ function closeModal(){
 
 function openNotice(){
   const items = [
+    ['V3.96 ⚡ 一键拉取本机缓存，秒恢复不用等云端',
+     '<p>以前想找回本机上次的刀帐数据，得钻进「云同步 → 恢复本机数据」里一层层找；换新网址 / 清过数据后打开，还只能对着空刀帐干等国外云端十几秒。<br>现在侧栏新增「<b>⚡ 拉取本机缓存</b>」，点一下就把本机<b>上次自动保存的快照</b>列出来， newest 一份一键恢复、<b>秒级完成、不用联网</b>。<br>更贴心的是：若你是空账号刚打开、本机正好有缓存，顶部提示条会直接出现「<b>⚡ 从本机缓存恢复</b>」按钮，点一下立刻拿回数据，云端继续在后台慢慢拉。<br>安全照旧：恢复前<b>二次确认</b>（写明这份缓存多少振、什么时间），当前若有数据会先<b>自动留底</b>再覆盖，恢复<b>不自动上传云端</b>，确认无误再自己点上传。缓存来自云端覆盖 / 数据骤减 / 清空前的自动留底，最多 4 份。</p>',
+     '2026.12'],
     ['V3.95 云同步拉数据：不再对着空页面干等',
      '<p>开了云同步的设备，换新网址 / 换浏览器 / 清过数据后第一次打开，本机是空刀帐、得去国外云端把数据拉回来，这一趟常常要等十几秒——以前期间只显示一个「共0振」的空页面，让人以为数据丢了。<br>现在打开时会明确提示「<b>正在从云端恢复你的刀帐数据…</b>」并显示已等待秒数；云端请求加了 <b>18 秒超时兜底</b>，弱网不再无限干等；拉到就提示「☁ 云端数据已恢复 · X 振」，拉不到也明确说明现状、稍后自动重试。<br>只改善等待体验，<b>不动你的数据本身</b>；数据一旦拉回本机，以后打开就是秒显。</p>',
      '2026.12'],
@@ -15110,6 +15208,8 @@ function initEvents(){
   };
   const bCloud = $('#btnSyncCloud'); if(bCloud) bCloud.onclick = openSyncEntry;
   const nSync = $('#syncNote'); if(nSync) nSync.onclick = openSyncEntry;
+  const bPull = $('#btnPullCache'); if(bPull) bPull.onclick = function(){ quickRestoreCache(); };
+  const clRestore = $('#clRestore'); if(clRestore) clRestore.onclick = function(){ quickRestoreCache(); };
   const tplE = $('#tplEntry'); if(tplE) tplE.onclick = openTplManager;
   $('#btnImport').onclick = function(){ $('#fileInput').click(); };
   $('#fileInput').onchange = function(){
